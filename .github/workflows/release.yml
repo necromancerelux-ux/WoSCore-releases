@@ -1,0 +1,241 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. V1.1.18); must match the private Cargo.toml version"
+        required: true
+        type: string
+      ref:
+        description: "Private source ref to build (defaults to the tag)"
+        required: false
+        default: ""
+        type: string
+  push:
+    tags:
+      - "V*"
+      - "v*"
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: "sccache"
+  # Keep compiler warnings (which can include private source snippets) out of
+  # the public Actions log.
+  RUSTFLAGS: "-Awarnings"
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+# Source code lives in the private repository
+# necromancerelux-ux/OmniCore_Rust. This public repository only holds the
+# release pipeline and published binaries. The workflow checks out the private
+# source with a read-only deploy key stored in SOURCE_DEPLOY_KEY.
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open a draft release to collect the binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.RELEASE_TAG }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; reusing it."
+          else
+            gh release create "$TAG" --repo "$REPO" --draft \
+              --title "OmniCore $TAG" \
+              --notes "Draft: binaries for $TAG are still building."
+          fi
+
+  build-x86_64:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: necromancerelux-ux/OmniCore_Rust
+          ref: ${{ inputs.ref || inputs.tag || github.ref_name }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Build Linux x86_64 binary (static)
+        run: cargo build --locked --release --target x86_64-unknown-linux-musl
+
+      - name: Verify the binary is static
+        run: |
+          file target/x86_64-unknown-linux-musl/release/omnicore
+          ldd target/x86_64-unknown-linux-musl/release/omnicore || true
+
+      - name: Stage and upload asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/omnicore dist/omnicore-linux-x86_64
+          chmod +x dist/omnicore-linux-x86_64
+          gh release upload "$TAG" dist/omnicore-linux-x86_64 --clobber
+
+  build-aarch64:
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+    steps:
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: necromancerelux-ux/OmniCore_Rust
+          ref: ${{ inputs.ref || inputs.tag || github.ref_name }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: Install musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Build Linux ARM64 binary (static)
+        run: cargo build --locked --release --target aarch64-unknown-linux-musl
+
+      - name: Verify the binary is static
+        run: |
+          file target/aarch64-unknown-linux-musl/release/omnicore
+          ldd target/aarch64-unknown-linux-musl/release/omnicore || true
+
+      - name: Stage and upload asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          mkdir -p dist
+          cp target/aarch64-unknown-linux-musl/release/omnicore dist/omnicore-linux-aarch64
+          chmod +x dist/omnicore-linux-aarch64
+          gh release upload "$TAG" dist/omnicore-linux-aarch64 --clobber
+
+  publish:
+    needs: [build-x86_64, build-aarch64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: necromancerelux-ux/OmniCore_Rust
+          ref: ${{ inputs.ref || inputs.tag || github.ref_name }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - name: Extract changelog
+        env:
+          GITHUB_REF_NAME: ${{ env.RELEASE_TAG }}
+        run: python3 .github/scripts/release_notes.py notes > release-notes.md
+
+      - name: Collect binaries from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "$TAG" --pattern 'omnicore-linux-*' --dir release-assets --clobber
+          for arch in x86_64 aarch64; do
+            asset="release-assets/omnicore-linux-$arch"
+            if [ ! -s "$asset" ]; then
+              echo "::error::missing $asset (a build job did not upload it)"
+              exit 1
+            fi
+            chmod +x "$asset"
+          done
+          ls -l release-assets
+
+      - name: Package and checksum assets
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          tar -czf omnicore-linux-x86_64.tar.gz omnicore-linux-x86_64
+          tar -czf omnicore-linux-aarch64.tar.gz omnicore-linux-aarch64
+          cp ../CHANGELOG.md CHANGELOG.md
+          sha256sum omnicore-linux-x86_64 omnicore-linux-aarch64 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Generate source audit
+        run: python3 tools/parity_audit.py --rust-root . --no-js --output release-assets/omnicore-rust-audit.md
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          gh release upload "$TAG" \
+            release-assets/omnicore-linux-x86_64 \
+            release-assets/omnicore-linux-aarch64 \
+            release-assets/omnicore-linux-x86_64.tar.gz \
+            release-assets/omnicore-linux-aarch64.tar.gz \
+            release-assets/SHA256SUMS.txt \
+            release-assets/CHANGELOG.md \
+            release-assets/omnicore-rust-audit.md \
+            --clobber
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          gh release edit "$TAG" \
+            --title "OmniCore $TAG" \
+            --notes-file release-notes.md \
+            --draft=false \
+            --latest
+
+  # Runs after publish (success or failure) so old releases and caches are
+  # always pruned regardless of build or publish issues.
+  cleanup:
+    needs: [publish]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: necromancerelux-ux/OmniCore_Rust
+          ref: ${{ inputs.ref || inputs.tag || github.ref_name }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - name: Clean up old releases and stale caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python3 .github/scripts/cleanup_github.py
