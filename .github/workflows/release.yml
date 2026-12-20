@@ -35,6 +35,9 @@ env:
   # the public Actions log.
   RUSTFLAGS: "-Awarnings"
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  # After checking out the private source, git's origin remote points at the
+  # private repo. Pin gh CLI to this public repository for release commands.
+  GH_REPO: ${{ github.repository }}
 
 # Source code lives in the private repository
 # necromancerelux-ux/OmniCore_Rust. This public repository only holds the
