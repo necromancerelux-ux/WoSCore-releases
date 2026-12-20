@@ -37,7 +37,7 @@ env:
   # Keep compiler warnings (which can include private source snippets) out of
   # the public Actions log.
   RUSTFLAGS: "-Awarnings"
-  SOURCE_REPO: necromancerelux-ux/OmniCore_Rust
+  SOURCE_REPO: necromancerelux-ux/WoSCore
 
 # Source code AND releases live in the private repository. This public
 # repository only holds the workflow so builds run on free public-repo
@@ -131,7 +131,7 @@ jobs:
       - name: Checkout private source
         uses: actions/checkout@v4
         with:
-          repository: necromancerelux-ux/OmniCore_Rust
+          repository: necromancerelux-ux/WoSCore
           ref: ${{ needs.prepare.outputs.source_ref }}
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           persist-credentials: false
@@ -176,7 +176,7 @@ jobs:
       - name: Checkout private source
         uses: actions/checkout@v4
         with:
-          repository: necromancerelux-ux/OmniCore_Rust
+          repository: necromancerelux-ux/WoSCore
           ref: ${{ needs.prepare.outputs.source_ref }}
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           persist-credentials: false
@@ -219,7 +219,7 @@ jobs:
       - name: Checkout private source
         uses: actions/checkout@v4
         with:
-          repository: necromancerelux-ux/OmniCore_Rust
+          repository: necromancerelux-ux/WoSCore
           ref: ${{ needs.prepare.outputs.source_ref }}
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           persist-credentials: false
@@ -299,13 +299,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: necromancerelux-ux/OmniCore_Rust-releases
+          repository: necromancerelux-ux/WoSCore-releases
           persist-credentials: false
 
       - name: Clean up old private releases
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
-          CLEANUP_REPO: necromancerelux-ux/OmniCore_Rust
+          CLEANUP_REPO: necromancerelux-ux/WoSCore
         run: python3 .github/scripts/cleanup.py
 
       - name: Clean up public caches

@@ -1,9 +1,9 @@
-# OmniCore_Rust-releases
+# WoSCore-releases
 
-Public **workflow repository** for OmniCore releases.
+Public **workflow repository** for WoSCore / OmniCore releases.
 
 - Source code stays private in
-  [`necromancerelux-ux/OmniCore_Rust`](https://github.com/necromancerelux-ux/OmniCore_Rust).
+  [`necromancerelux-ux/WoSCore`](https://github.com/necromancerelux-ux/WoSCore).
 - Release binaries and assets are published **privately** in that private
   repository, not here.
 - This public repository only exists so the build runs on free GitHub-hosted
@@ -13,17 +13,20 @@ Public **workflow repository** for OmniCore releases.
 
 `.github/workflows/release.yml` runs on the public runners, checks out the
 private source with `PRIVATE_REPO_TOKEN`, builds static Linux x86_64 and
-aarch64 (`musl`) binaries, and publishes a release in the private repository.
-It also runs cleanup to keep the 2 newest private releases (without deleting
-source tags) and prune stale public Actions caches.
+aarch64 (`musl`) binaries, and publishes a release in the private `WoSCore`
+repository. It also runs cleanup to keep the 2 newest private releases (without
+deleting source tags) and prune stale public Actions caches.
+
+Private `WoSCore` GitHub Actions are disabled; all CI/CD for this project runs
+from this public workflow repo.
 
 ## Trigger a release manually
 
 ```bash
 gh workflow run release.yml \
-  --repo necromancerelux-ux/OmniCore_Rust-releases \
-  -f tag=V1.1.18 \
-  -f ref=main
+  --repo necromancerelux-ux/WoSCore-releases \
+  -f tag=V1.1.19 \
+  -f ref=V1.1.19
 ```
 
 - `tag` must match the private repository's `Cargo.toml`, `package.json`, and
@@ -37,14 +40,14 @@ gh workflow run release.yml \
   `V*`/`v*` tag that does not yet have a published private release (resuming
   drafts).
 - Pushing a `V*` / `v*` tag to this repository also triggers the workflow.
+- The private source repo has a local helper `tools/release.ps1` that bumps the
+  version, commits/tags/pushes to `WoSCore`, and triggers this workflow.
 
 ## Secrets
 
-- `PRIVATE_REPO_TOKEN` — token scoped to the private repository with
-  Contents read/write (and Actions read/write for cache cleanup). Use a
-  fine-grained PAT scoped only to `necromancerelux-ux/OmniCore_Rust`.
-- `SOURCE_DEPLOY_KEY` — legacy read-only deploy key; no longer used for
-  checkout.
+- `PRIVATE_REPO_TOKEN` — token scoped to the private `WoSCore` repository with
+  Contents read/write and Actions read/write. Use a fine-grained PAT scoped
+  only to `necromancerelux-ux/WoSCore`.
 
 ## Cleanup
 
