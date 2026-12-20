@@ -226,8 +226,10 @@ jobs:
 
       - name: Extract changelog
         env:
-          GITHUB_REF_NAME: ${{ needs.prepare.outputs.tag }}
-        run: python3 .github/scripts/release_notes.py notes > release-notes.md
+          TAG: ${{ needs.prepare.outputs.tag }}
+        # GITHUB_REF_NAME is a reserved default env var and cannot be
+        # overridden with step-level env:; set it inline for this process.
+        run: GITHUB_REF_NAME="$TAG" python3 .github/scripts/release_notes.py notes > release-notes.md
 
       - name: Collect binaries from the release
         env:
@@ -303,11 +305,11 @@ jobs:
       - name: Clean up old private releases
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
-          GITHUB_REPOSITORY: necromancerelux-ux/OmniCore_Rust
+          CLEANUP_REPO: necromancerelux-ux/OmniCore_Rust
         run: python3 .github/scripts/cleanup.py
 
       - name: Clean up public caches
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+          CLEANUP_REPO: ${{ github.repository }}
         run: python3 .github/scripts/cleanup.py

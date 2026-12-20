@@ -13,7 +13,9 @@ import subprocess
 import sys
 
 KEEP_RELEASES = 2
-REPO = os.environ.get("GITHUB_REPOSITORY", "")
+# GITHUB_REPOSITORY is a reserved default env var and cannot be overridden by
+# the workflow, so use a custom variable when targeting a specific repo.
+REPO = os.environ.get("CLEANUP_REPO") or os.environ.get("GITHUB_REPOSITORY", "")
 
 
 def run_gh(args: list[str]) -> str:
