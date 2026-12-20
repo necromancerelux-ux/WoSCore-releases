@@ -113,7 +113,7 @@ jobs:
             echo "Draft release $TAG already exists; reusing it."
           else
             gh release create "$TAG" --repo "$SOURCE_REPO" --draft \
-              --title "OmniCore $TAG" \
+              --title "WoSCore $TAG" \
               --notes "Draft: binaries for $TAG are still building."
           fi
 
@@ -285,7 +285,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           gh release edit "$TAG" --repo "$SOURCE_REPO" \
-            --title "OmniCore $TAG" \
+            --title "WoSCore $TAG" \
             --notes-file release-notes.md \
             --draft=false \
             --latest

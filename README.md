@@ -1,6 +1,6 @@
 # WoSCore-releases
 
-Public **workflow repository** for WoSCore / OmniCore releases.
+Public **workflow repository** for WoSCore releases.
 
 - Source code stays private in
   [`necromancerelux-ux/WoSCore`](https://github.com/necromancerelux-ux/WoSCore).
