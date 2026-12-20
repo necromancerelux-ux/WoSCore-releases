@@ -260,9 +260,6 @@ jobs:
           sha256sum omnicore-linux-x86_64 omnicore-linux-aarch64 > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Generate source audit
-        run: python3 tools/parity_audit.py --rust-root . --no-js --output release-assets/omnicore-rust-audit.md
-
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
@@ -276,7 +273,6 @@ jobs:
             release-assets/omnicore-linux-aarch64.tar.gz \
             release-assets/SHA256SUMS.txt \
             release-assets/CHANGELOG.md \
-            release-assets/omnicore-rust-audit.md \
             --clobber
 
       - name: Publish the release
