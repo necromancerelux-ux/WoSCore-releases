@@ -51,6 +51,16 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Make sure the public tag exists before creating the draft release;
+          # otherwise gh creates an "untagged-..." placeholder draft that
+          # `gh release upload "$TAG"` cannot find.
+          if ! gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            BASE=$(gh api "repos/$REPO" --jq .default_branch)
+            SHA=$(gh api "repos/$REPO/git/ref/heads/$BASE" --jq .object.sha)
+            gh api --method POST "repos/$REPO/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null
+            echo "Created public tag $TAG at $SHA."
+          fi
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             echo "Release $TAG already exists; reusing it."
           else
