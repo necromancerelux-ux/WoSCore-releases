@@ -16,13 +16,16 @@ on:
     tags:
       - "V*"
       - "v*"
+  schedule:
+    # Poll the private repository for new V* tags and publish them privately.
+    - cron: "*/15 * * * *"
 
 permissions:
-  contents: write
+  contents: read
   actions: write
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release
   cancel-in-progress: false
 
 env:
@@ -34,54 +37,103 @@ env:
   # Keep compiler warnings (which can include private source snippets) out of
   # the public Actions log.
   RUSTFLAGS: "-Awarnings"
-  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-  # After checking out the private source, git's origin remote points at the
-  # private repo. Pin gh CLI to this public repository for release commands.
-  GH_REPO: ${{ github.repository }}
+  SOURCE_REPO: necromancerelux-ux/OmniCore_Rust
 
-# Source code lives in the private repository
-# necromancerelux-ux/OmniCore_Rust. This public repository only holds the
-# release pipeline and published binaries. The workflow checks out the private
-# source with a read-only deploy key stored in SOURCE_DEPLOY_KEY.
+# Source code AND releases live in the private repository. This public
+# repository only holds the workflow so builds run on free public-repo
+# GitHub-hosted runners. PRIVATE_REPO_TOKEN is a fine-grained token scoped to
+# the private repository with Contents: read/write (and Actions: read/write if
+# private cache cleanup is kept).
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.prep.outputs.tag }}
+      source_ref: ${{ steps.prep.outputs.source_ref }}
+      skip: ${{ steps.prep.outputs.skip }}
     steps:
-      - name: Open a draft release to collect the binaries
+      - name: Resolve release tag and open/reuse private draft release
+        id: prep
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ env.RELEASE_TAG }}
-          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_REF: ${{ inputs.ref }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # Make sure the public tag exists before creating the draft release;
-          # otherwise gh creates an "untagged-..." placeholder draft that
-          # `gh release upload "$TAG"` cannot find.
-          if ! gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            BASE=$(gh api "repos/$REPO" --jq .default_branch)
-            SHA=$(gh api "repos/$REPO/git/ref/heads/$BASE" --jq .object.sha)
-            gh api --method POST "repos/$REPO/git/refs" \
-              -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null
-            echo "Created public tag $TAG at $SHA."
-          fi
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; reusing it."
+          TAG=""
+          REF=""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+            REF="${INPUT_REF:-$TAG}"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+            REF="$TAG"
           else
-            gh release create "$TAG" --repo "$REPO" --draft \
+            # Scheduled polling: newest semver V* tag that has no published
+            # release in the private repository yet (draft = resume it).
+            TAGS=$(gh api --paginate "repos/$SOURCE_REPO/tags?per_page=100" \
+              --jq '.[].name' | grep -E '^[Vv][0-9]+\.[0-9]+\.[0-9]+$' | sort -Vr || true)
+            for candidate in $TAGS; do
+              if DRAFT=$(gh release view "$candidate" --repo "$SOURCE_REPO" \
+                --json isDraft --jq '.isDraft' 2>/dev/null); then
+                if [ "$DRAFT" = "false" ]; then
+                  continue
+                fi
+              fi
+              TAG="$candidate"
+              REF="$candidate"
+              break
+            done
+          fi
+
+          if [ -z "$TAG" ]; then
+            echo "No unpublished release tag found; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Ensure the private tag exists before creating a draft release.
+          # Otherwise gh creates an "untagged-..." placeholder draft.
+          if ! gh api "repos/$SOURCE_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            SHA=$(gh api "repos/$SOURCE_REPO/commits/$REF" --jq .sha)
+            gh api --method POST "repos/$SOURCE_REPO/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null
+            echo "Created private tag $TAG at $SHA."
+          fi
+
+          if DRAFT=$(gh release view "$TAG" --repo "$SOURCE_REPO" \
+            --json isDraft --jq '.isDraft' 2>/dev/null); then
+            if [ "$DRAFT" = "false" ]; then
+              echo "Release $TAG is already published; skipping."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Draft release $TAG already exists; reusing it."
+          else
+            gh release create "$TAG" --repo "$SOURCE_REPO" --draft \
               --title "OmniCore $TAG" \
               --notes "Draft: binaries for $TAG are still building."
           fi
 
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "source_ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
   build-x86_64:
     needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - name: Checkout private source
         uses: actions/checkout@v4
         with:
           repository: necromancerelux-ux/OmniCore_Rust
-          ref: ${{ inputs.ref || inputs.tag || github.ref_name }}
-          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          ref: ${{ needs.prepare.outputs.source_ref }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
@@ -104,18 +156,20 @@ jobs:
 
       - name: Stage and upload asset
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ env.RELEASE_TAG }}
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           mkdir -p dist
           cp target/x86_64-unknown-linux-musl/release/omnicore dist/omnicore-linux-x86_64
           chmod +x dist/omnicore-linux-x86_64
-          gh release upload "$TAG" dist/omnicore-linux-x86_64 --clobber
+          gh release upload "$TAG" dist/omnicore-linux-x86_64 --repo "$SOURCE_REPO" --clobber
 
   build-aarch64:
     needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
     runs-on: ubuntu-24.04-arm
     env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
       CC_aarch64_unknown_linux_musl: musl-gcc
     steps:
@@ -123,8 +177,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: necromancerelux-ux/OmniCore_Rust
-          ref: ${{ inputs.ref || inputs.tag || github.ref_name }}
-          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          ref: ${{ needs.prepare.outputs.source_ref }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
@@ -147,39 +201,43 @@ jobs:
 
       - name: Stage and upload asset
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ env.RELEASE_TAG }}
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           mkdir -p dist
           cp target/aarch64-unknown-linux-musl/release/omnicore dist/omnicore-linux-aarch64
           chmod +x dist/omnicore-linux-aarch64
-          gh release upload "$TAG" dist/omnicore-linux-aarch64 --clobber
+          gh release upload "$TAG" dist/omnicore-linux-aarch64 --repo "$SOURCE_REPO" --clobber
 
   publish:
-    needs: [build-x86_64, build-aarch64]
+    needs: [prepare, build-x86_64, build-aarch64]
+    if: needs.prepare.outputs.skip != 'true'
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - name: Checkout private source
         uses: actions/checkout@v4
         with:
           repository: necromancerelux-ux/OmniCore_Rust
-          ref: ${{ inputs.ref || inputs.tag || github.ref_name }}
-          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          ref: ${{ needs.prepare.outputs.source_ref }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           persist-credentials: false
 
       - name: Extract changelog
         env:
-          GITHUB_REF_NAME: ${{ env.RELEASE_TAG }}
+          GITHUB_REF_NAME: ${{ needs.prepare.outputs.tag }}
         run: python3 .github/scripts/release_notes.py notes > release-notes.md
 
       - name: Collect binaries from the release
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ env.RELEASE_TAG }}
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          gh release download "$TAG" --pattern 'omnicore-linux-*' --dir release-assets --clobber
+          gh release download "$TAG" --repo "$SOURCE_REPO" \
+            --pattern 'omnicore-linux-*' --dir release-assets --clobber
           for arch in x86_64 aarch64; do
             asset="release-assets/omnicore-linux-$arch"
             if [ ! -s "$asset" ]; then
@@ -205,10 +263,11 @@ jobs:
 
       - name: Upload release assets
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ env.RELEASE_TAG }}
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           gh release upload "$TAG" \
+            --repo "$SOURCE_REPO" \
             release-assets/omnicore-linux-x86_64 \
             release-assets/omnicore-linux-aarch64 \
             release-assets/omnicore-linux-x86_64.tar.gz \
@@ -220,10 +279,10 @@ jobs:
 
       - name: Publish the release
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ env.RELEASE_TAG }}
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          gh release edit "$TAG" \
+          gh release edit "$TAG" --repo "$SOURCE_REPO" \
             --title "OmniCore $TAG" \
             --notes-file release-notes.md \
             --draft=false \
@@ -232,23 +291,23 @@ jobs:
   # Runs after publish (success or failure) so old releases and caches are
   # always pruned regardless of build or publish issues.
   cleanup:
-    needs: [publish]
-    if: always()
+    needs: [prepare, publish]
+    if: always() && needs.prepare.outputs.skip != 'true'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: write
     steps:
-      - name: Checkout private source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          repository: necromancerelux-ux/OmniCore_Rust
-          ref: ${{ inputs.ref || inputs.tag || github.ref_name }}
-          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          repository: necromancerelux-ux/OmniCore_Rust-releases
           persist-credentials: false
 
-      - name: Clean up old releases and stale caches
+      - name: Clean up old private releases
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          GITHUB_REPOSITORY: necromancerelux-ux/OmniCore_Rust
+        run: python3 .github/scripts/cleanup.py
+
+      - name: Clean up public caches
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-        run: python3 .github/scripts/cleanup_github.py
+        run: python3 .github/scripts/cleanup.py
